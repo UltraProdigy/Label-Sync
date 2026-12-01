@@ -435,6 +435,20 @@ function latestApprovedReviews(reviews) {
     }));
 }
 
+function submittedReviewers(reviews) {
+  const reviewers = new Map();
+
+  for (const review of reviews ?? []) {
+    const login = review?.user?.login;
+
+    if (login && typeof review.state === "string" && review.state !== "PENDING") {
+      reviewers.set(normalizeName(login), login);
+    }
+  }
+
+  return [...reviewers.values()];
+}
+
 function latestLabeledTime(labelEvents, labelKey) {
   let latest = 0;
 
@@ -491,6 +505,9 @@ export function describeReviewer(member) {
 // Label Test from re-requesting a team after GitHub clears the request when a member reviews, and from
 // overriding a person who removed the request by hand.
 //
+// Nothing is requested once the reviewer (or a member of the reviewer team) has reviewed the pull request
+// in any way: an approval, a change request or a comment review.
+//
 // Only approvals from people with write access to the repository can trigger an "afterApproval" request,
 // so an approval from someone outside the organization does not pull in the reviewer team.
 //
@@ -522,6 +539,7 @@ export async function planReviewRequests({
   ]);
   const requestEvents = reviewRequestEvents(labelEvents);
   const approvals = latestApprovedReviews(reviews);
+  const reviewers = submittedReviewers(reviews);
   const retainedReviewers = new Set();
   const plannedRequests = new Set();
 
@@ -547,19 +565,16 @@ export async function planReviewRequests({
       continue;
     }
 
-    let hasQualifyingApproval = false;
-    const outsideApprovals = [];
+    let alreadyReviewed = false;
 
-    for (const approval of approvals) {
-      if (await isAuthorizedMember([entry.reviewer], approval.login, isTeamMember)) {
-        hasQualifyingApproval = true;
+    for (const login of reviewers) {
+      if (await isAuthorizedMember([entry.reviewer], login, isTeamMember)) {
+        alreadyReviewed = true;
         break;
       }
-
-      outsideApprovals.push(approval);
     }
 
-    if (hasQualifyingApproval) {
+    if (alreadyReviewed) {
       continue;
     }
 
@@ -567,7 +582,7 @@ export async function planReviewRequests({
     let triggeredBy = null;
 
     if (entry.when === "afterApproval") {
-      for (const approval of outsideApprovals) {
+      for (const approval of approvals) {
         if (
           entry.approvedBy.length > 0
           && !(await isAuthorizedMember(entry.approvedBy, approval.login, isTeamMember))

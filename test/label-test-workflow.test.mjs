@@ -618,6 +618,49 @@ test("planReviewRequests skips the request when a reviewer team member already a
   assert.deepEqual(plan, { request: [], withdraw: [] });
 });
 
+test("planReviewRequests skips the request when the reviewer or a team member already reviewed in any way", async () => {
+  const userEntry = [{ label: "Type: Quest", reviewer: { type: "user", login: "UltraProdigy" }, when: "labeled", approvedBy: [] }];
+  const changesRequested = await planReviewRequests({
+    config: reviewRequestConfig(userEntry),
+    prLabels: [{ name: "Type: Quest" }],
+    reviews: [review("ultraprodigy", "CHANGES_REQUESTED", "2026-11-29T23:07:00Z", 10)],
+    labelEvents: [labelEvent("labeled", "Type: Quest", "UltraProdigy", "2026-11-29T23:09:08Z", 1)],
+    pullRequestAuthor: "Contributor",
+    isTeamMember: isConfiguredTeamMember,
+  });
+  assert.deepEqual(changesRequested, { request: [], withdraw: [] });
+
+  const teamComment = await planReviewRequests({
+    config: reviewRequestConfig(reviewRequestEntries),
+    prLabels: [{ name: "Requires Admin" }, { name: "Affects Balance" }],
+    reviews: [
+      review("AdminUser", "COMMENTED", "2026-10-18T11:00:00Z", 10),
+      review("BalanceUser", "DISMISSED", "2026-10-18T11:05:00Z", 11),
+      review("DevUser", "APPROVED", "2026-10-18T11:10:00Z", 12),
+    ],
+    labelEvents: [],
+    pullRequestAuthor: "Contributor",
+    isTeamMember: isConfiguredTeamMember,
+    hasWriteAccess,
+  });
+  assert.deepEqual(teamComment, { request: [], withdraw: [] });
+});
+
+test("planReviewRequests does not treat an unsubmitted pending review as a review", async () => {
+  const plan = await planReviewRequests({
+    config: reviewRequestConfig(reviewRequestEntries),
+    prLabels: [{ name: "Requires Admin" }],
+    reviews: [review("AdminUser", "PENDING", null, 10)],
+    labelEvents: [],
+    pullRequestAuthor: "Contributor",
+    isTeamMember: isConfiguredTeamMember,
+  });
+
+  assert.deepEqual(plan.request, [
+    { label: "Requires Admin", reviewer: adminTeam, when: "labeled", approvedBy: null },
+  ]);
+});
+
 test("planReviewRequests ignores approvals that were later dismissed or replaced", async () => {
   const plan = await planReviewRequests({
     config: reviewRequestConfig(reviewRequestEntries),
