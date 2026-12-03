@@ -9,6 +9,7 @@ const DEFAULT_MAX_PAGES = 5;
 
 export const LABEL_TEST_RUN_NOT_FOUND = "LABEL_TEST_RUN_NOT_FOUND";
 export const LABEL_TEST_RUN_PENDING = "LABEL_TEST_RUN_PENDING";
+export const LABEL_TEST_RUN_BLOCKED = "LABEL_TEST_RUN_BLOCKED";
 export const REVIEW_SIGNAL_MISMATCH = "REVIEW_SIGNAL_MISMATCH";
 export const LABEL_TEST_STATUS_CONTEXT = "label-test / label-test";
 
@@ -64,6 +65,14 @@ function isLabelTestRun(run) {
   return run?.event === "pull_request_target";
 }
 
+// A run that never started (for example one blocked by an Actions event policy) can't be retried.
+function neverStarted(run) {
+  return run.status === "completed" && run.conclusion === "startup_failure";
+}
+
+const isRetriable = (run) => run.status === "completed" && !neverStarted(run);
+const isPending = (run) => run.status !== "completed";
+
 function matchesExactly(run, criteria, { requireHeadShaMatch = false } = {}) {
   if (
     requireHeadShaMatch
@@ -101,12 +110,12 @@ function matchesByHeadBranch(run, criteria) {
 function selectRun(
   runs,
   criteriaValue,
-  statusPredicate,
+  predicate,
   { allowHeadBranchFallback = true, requireHeadShaMatch = false } = {},
 ) {
   const criteria = parseRunMatchCriteria(criteriaValue);
   const candidates = runs
-    .filter((run) => isLabelTestRun(run) && statusPredicate(run.status))
+    .filter((run) => isLabelTestRun(run) && predicate(run))
     .sort(newestFirst);
 
   const exactMatch = candidates.find((run) => matchesExactly(run, criteria, { requireHeadShaMatch }));
@@ -119,11 +128,11 @@ function selectRun(
 }
 
 export function selectLatestCompletedLabelTestRun(runs, criteriaValue) {
-  return selectRun(runs, criteriaValue, (status) => status === "completed");
+  return selectRun(runs, criteriaValue, isRetriable);
 }
 
 export function selectLatestPendingLabelTestRun(runs, criteriaValue) {
-  return selectRun(runs, criteriaValue, (status) => status !== "completed");
+  return selectRun(runs, criteriaValue, isPending);
 }
 
 async function githubRequest(token, method, apiPath, body) {
@@ -208,7 +217,7 @@ export async function rerunLabelTestForPullRequest({
     selectedRun = selectRun(
       collectedRuns,
       criteria,
-      (status) => status === "completed",
+      isRetriable,
       { allowHeadBranchFallback, requireHeadShaMatch },
     );
 
@@ -220,18 +229,28 @@ export async function rerunLabelTestForPullRequest({
   }
 
   if (!selectedRun) {
-    const pendingRun = selectRun(
-      collectedRuns,
-      criteria,
-      (status) => status !== "completed",
-      { allowHeadBranchFallback, requireHeadShaMatch },
-    );
-    const error = new Error(
-      pendingRun
-        ? `Label Test pull_request_target run ${pendingRun.id} for ${repository} pull request #${criteria.pullRequestNumber}${describeHead(criteria)} has not completed yet.`
-        : `No completed Label Test pull_request_target run was found for ${repository} pull request #${criteria.pullRequestNumber}${describeHead(criteria)}.`,
-    );
-    error.code = pendingRun ? LABEL_TEST_RUN_PENDING : LABEL_TEST_RUN_NOT_FOUND;
+    const options = { allowHeadBranchFallback, requireHeadShaMatch };
+    const pendingRun = selectRun(collectedRuns, criteria, isPending, options);
+    const blockedRun = pendingRun ? null : selectRun(collectedRuns, criteria, neverStarted, options);
+    const target = `${repository} pull request #${criteria.pullRequestNumber}${describeHead(criteria)}`;
+    let error;
+
+    if (pendingRun) {
+      error = new Error(`Label Test pull_request_target run ${pendingRun.id} for ${target} has not completed yet.`);
+      error.code = LABEL_TEST_RUN_PENDING;
+    } else if (blockedRun) {
+      error = new Error(
+        `Label Test run ${blockedRun.id} for ${target} never started, so GitHub can't retry it. `
+        + "GitHub blocks pull_request_target in public repositories unless an Actions event policy allows it; "
+        + `allow it for .github/workflows/${workflowPath} and push or relabel the pull request.`,
+      );
+      error.code = LABEL_TEST_RUN_BLOCKED;
+      error.run = blockedRun;
+    } else {
+      error = new Error(`No completed Label Test pull_request_target run was found for ${target}.`);
+      error.code = LABEL_TEST_RUN_NOT_FOUND;
+    }
+
     throw error;
   }
 
@@ -306,7 +325,7 @@ export async function rerunLabelTestForReviewSignal({
     );
 
     if (
-      error.code !== LABEL_TEST_RUN_NOT_FOUND
+      (error.code !== LABEL_TEST_RUN_NOT_FOUND && error.code !== LABEL_TEST_RUN_BLOCKED)
       || pullRequestAuthor === null
       || !ignoredAuthors.has(normalizeName(pullRequestAuthor))
     ) {
@@ -390,6 +409,12 @@ async function main() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((error) => {
+    if (error.code === LABEL_TEST_RUN_BLOCKED) {
+      console.log(`::error title=Label Test blocked by GitHub::${error.message}`);
+      process.exitCode = 1;
+      return;
+    }
+
     if (
       error.code === LABEL_TEST_RUN_NOT_FOUND
       || error.code === LABEL_TEST_RUN_PENDING

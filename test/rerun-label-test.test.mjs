@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  LABEL_TEST_RUN_BLOCKED,
   LABEL_TEST_RUN_NOT_FOUND,
   LABEL_TEST_RUN_PENDING,
   REVIEW_SIGNAL_MISMATCH,
@@ -596,4 +597,97 @@ test("rerunLabelTestForReviewSignal rejects a tampered PR artifact before queryi
   assert.deepEqual(calls, [
     { method: "GET", apiPath: "/repos/example/repository/pulls/7" },
   ]);
+});
+
+const BLOCKED = { conclusion: "startup_failure", created_at: "2026-12-03T00:14:00Z" };
+
+test("selectLatestCompletedLabelTestRun skips runs that never started", () => {
+  const selected = selectLatestCompletedLabelTestRun(
+    [forkRun({ id: 910, conclusion: "failure" }), forkRun({ id: 911, ...BLOCKED })],
+    FORK_HEAD,
+  );
+
+  assert.equal(selected.id, 910);
+});
+
+test("rerunLabelTestForPullRequest reruns an older run when the newest one never started", async () => {
+  const calls = [];
+  const request = async (_token, method, apiPath) => {
+    calls.push({ method, apiPath });
+    return method === "GET"
+      ? { workflow_runs: [forkRun({ id: 912, ...BLOCKED }), forkRun({ id: 913, conclusion: "failure" })] }
+      : null;
+  };
+
+  const run = await rerunLabelTestForPullRequest({
+    token: "token-value",
+    repository: "example/repository",
+    requireHeadShaMatch: true,
+    request,
+    ...FORK_HEAD,
+  });
+
+  assert.equal(run.id, 913);
+  assert.equal(calls.at(-1).apiPath, "/repos/example/repository/actions/runs/913/rerun");
+});
+
+test("rerunLabelTestForPullRequest reports a blocked run instead of retrying it", async () => {
+  const calls = [];
+  const request = async (_token, method, apiPath) => {
+    calls.push({ method, apiPath });
+    return method === "GET" ? { workflow_runs: [forkRun({ id: 914, ...BLOCKED })] } : null;
+  };
+
+  await assert.rejects(
+    () => rerunLabelTestForPullRequest({
+      token: "token-value",
+      repository: "example/repository",
+      request,
+      ...FORK_HEAD,
+    }),
+    (error) => {
+      assert.equal(error.code, LABEL_TEST_RUN_BLOCKED);
+      assert.equal(error.run.id, 914);
+      assert.match(error.message, /run 914 .* never started/);
+      assert.match(error.message, /Actions event policy/);
+      return true;
+    },
+  );
+  assert.equal(calls.some(({ method }) => method === "POST"), false);
+});
+
+test("rerunLabelTestForReviewSignal still passes an ignored author whose run was blocked", async () => {
+  const calls = [];
+  const request = async (token, method, apiPath, body) => {
+    calls.push({ token, method, apiPath, body });
+
+    if (apiPath === "/repos/example/repository/pulls/42") {
+      return {
+        number: 42,
+        html_url: "https://github.com/example/repository/pull/42",
+        user: { login: "github-actions[bot]" },
+        head: {
+          sha: FORK_HEAD.headSha,
+          ref: FORK_HEAD.headRef,
+          repo: { full_name: FORK_HEAD.headRepository },
+        },
+      };
+    }
+
+    return method === "GET" ? { workflow_runs: [forkRun({ id: 915, ...BLOCKED })] } : null;
+  };
+
+  const result = await rerunLabelTestForReviewSignal({
+    token: "app-token",
+    statusToken: "target-github-token",
+    repository: "example/repository",
+    pullRequestNumber: 42,
+    expectedHeadSha: FORK_HEAD.headSha,
+    ignoredPullRequestAuthors: ["github-actions[bot]"],
+    request,
+  });
+
+  assert.equal(result.ignored, true);
+  assert.equal(calls.at(-1).apiPath, `/repos/example/repository/statuses/${FORK_HEAD.headSha}`);
+  assert.equal(calls.some(({ apiPath }) => apiPath.endsWith("/rerun")), false);
 });
