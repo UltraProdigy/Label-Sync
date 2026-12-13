@@ -685,6 +685,7 @@ test("generateCallerWorkflows emits one dispatcher job and one unprivileged revi
   ]);
 
   const policy = byPath.get(".github/workflows/label-test.yml");
+  assert.match(policy, /merge_group:\s*\n\s*types: \[checks_requested\]/);
   assert.match(policy, /pull_request_target:/);
   assert.match(policy, /workflow_run:/);
   assert.match(policy, /uses: fork-owner\/Label-Sync\/\.github\/workflows\/label-test\.yml@main/);

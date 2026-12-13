@@ -90,6 +90,7 @@ test("the reusable label test routes policy and refresh events inside one job", 
   assert.match(workflow, /actions:\s*write/);
   assert.match(workflow, /RERUN_TOKEN:\s*\$\{\{ github\.token \}\}/);
   assert.match(workflow, /jobs:\s*\n\s*label-test:\s*\n\s*runs-on:/);
+  assert.match(workflow, /^\s*if: github\.event_name != 'merge_group'$/m);
   assert.equal(workflow.match(/^ {2}[a-z0-9-]+:$/gm).length, 1);
   assert.match(workflow, /name: Download review context\s*\n\s*if:\s*\$\{\{ github\.event_name == 'workflow_run' \}\}/);
   assert.match(workflow, /uses:\s*actions\/download-artifact@v8/);

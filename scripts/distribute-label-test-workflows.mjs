@@ -124,6 +124,8 @@ export function generateCallerWorkflow({ sourceRepository, sourceRef }) {
 # below, so changes to it apply automatically without this file being redistributed.
 
 on:
+  merge_group:
+    types: [checks_requested]
   pull_request_target:
     types:
       - opened

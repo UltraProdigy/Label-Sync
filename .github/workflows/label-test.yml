@@ -41,6 +41,8 @@ permissions:
 jobs:
   label-test:
     runs-on: ubuntu-latest
+    # Merge queue commits pass without running: each PR was checked before it was queued.
+    if: github.event_name != 'merge_group'
 
     steps:
       - name: Download review context
